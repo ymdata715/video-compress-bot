@@ -13,14 +13,9 @@ MAX_SIZE = 2 * 1024 * 1024 * 1024
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
-    url = f"{BOT_API_FILE_URL}{TOKEN}/{f.file_path}"
-    print("DOWNLOAD_URL:", url)
-    async with httpx.AsyncClient(timeout=600) as client:
-        r = await client.get(url)
-        print("DOWNLOAD_STATUS:", r.status_code)
-        if r.status_code != 200:
-            raise Exception(f"Download failed {r.status_code}: {r.text[:200]}")
-        open(in_path, "wb").write(r.content)
+    print("FILE_URL:", f.file_url)
+    await f.download_to_drive(in_path)
+    print("DOWNLOADED_SIZE:", os.path.getsize(in_path))
     return in_path
 
 def load():
