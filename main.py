@@ -1,4 +1,5 @@
 import os, subprocess, json
+import httpx
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
@@ -8,6 +9,20 @@ BOT_API_FILE_URL = BOT_API_URL.replace("/bot", "/file/bot")
 ADMIN_ID = 8452001738
 DB = "users.json"
 MAX_SIZE = 2 * 1024 * 1024 * 1024
+
+async def download_local(bot, file_id, in_path):
+    f = await bot.get_file(file_id)
+    print("FILE_PATH:", f.file_path)
+    print("FILE_URL:", f.file_url)
+    url = f"{BOT_API_FILE_URL}/{TOKEN}/{f.file_path}"
+    print("DOWNLOAD_URL:", url)
+    async with httpx.AsyncClient(timeout=600) as client:
+        r = await client.get(url)
+        print("DOWNLOAD_STATUS:", r.status_code)
+        if r.status_code != 200:
+            raise Exception(f"Download failed {r.status_code}: {r.text[:200]}")
+        open(in_path, "wb").write(r.content)
+    return in_path
 
 def load():
     try:
@@ -19,14 +34,12 @@ def save(d): json.dump(d, open(DB,"w"))
 data = load()
 
 async def is_subscribed(context, user_id):
-    # يرجع True اذا مشترك في كل القنوات، و False اذا مو مشترك
     for ch in data["channels"]:
         try:
             m = await context.bot.get_chat_member(ch, user_id)
             if m.status in ["left","kicked"]:
                 return False, ch
         except:
-            # اذا البوت مو مشرف في القناة، ما يقدر يتحقق، نعتبره مو مشترك عشان ما يتخطى
             return False, ch
     return True, None
 
@@ -67,7 +80,6 @@ async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"🛠 لوحة المدير\n\n👥 المستخدمين: {len(data['users'])}\n📢 القنوات: {len(data['channels'])}\n💾 الحد: من 1 ميجا الى 2 جيجا\n\nاضغط على الزر اللي تريده:", reply_markup=admin_kb())
 
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # --- التحقق الجديد: حتى لو ارسل فيديو على طول ---
     ok, ch = await is_subscribed(context, update.effective_user.id)
     if not ok:
         await send_sub_msg(update.message, ch); return
@@ -158,16 +170,14 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     AUDIO_PRESETS = {"a_128": "128k","a_64": "64k","a_32": "32k"}
     if d in VIDEO_PRESETS or d in AUDIO_PRESETS:
-        # تحقق قبل الضغط كمان
         ok, ch = await is_subscribed(context, q.from_user.id)
         if not ok:
             await send_sub_msg(q.message, ch); return
         size_mb = context.user_data.get("file_size",0)/1024/1024
         await q.message.reply_text(f"⏳ جاري تحميل {size_mb:.1f} ميجا...")
         try:
-            f = await context.bot.get_file(context.user_data["file_id"])
             in_path = f"in_{q.from_user.id}.mp4"
-            await f.download_to_drive(in_path)
+            await download_local(context.bot, context.user_data["file_id"], in_path)
             real = os.path.getsize(in_path)/1024/1024
             if d in AUDIO_PRESETS:
                 bitrate = AUDIO_PRESETS[d]
@@ -202,8 +212,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return p[0]*60+p[1] if len(p)==2 else p[0]
             s1, s2 = tosec(a), tosec(b)
             await update.message.reply_text("⏳ جاري القص...")
-            f = await context.bot.get_file(context.user_data["file_id"])
-            in_path = f"in_{uid}.mp4"; await f.download_to_drive(in_path)
+            in_path = f"in_{uid}.mp4"
+            await download_local(context.bot, context.user_data["file_id"], in_path)
             out = f"trim_{uid}.mp4"
             subprocess.run(["ffmpeg","-y","-ss",str(s1),"-to",str(s2),"-i",in_path,"-c","copy",out], check=True)
             await update.message.reply_document(document=open(out,"rb"), caption="✅ تم القص")
