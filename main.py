@@ -13,7 +13,7 @@ MAX_SIZE = 2 * 1024 * 1024 * 1024
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
-    url = f"{BOT_API_FILE_URL}/{TOKEN}/{f.file_path}"
+    url = f"{BOT_API_FILE_URL}{TOKEN}/{f.file_path}"
     print("DOWNLOAD_URL:", url)
     async with httpx.AsyncClient(timeout=600) as client:
         r = await client.get(url)
