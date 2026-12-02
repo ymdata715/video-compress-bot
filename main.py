@@ -13,7 +13,6 @@ MAX_SIZE = 2 * 1024 * 1024 * 1024
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
-    print("FILE_URL:", f.file_url)
     await f.download_to_drive(in_path)
     print("DOWNLOADED_SIZE:", os.path.getsize(in_path))
     return in_path
