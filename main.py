@@ -4,7 +4,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotComm
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 TOKEN = os.getenv("BOT_TOKEN")
-BOT_API_URL = os.getenv("BOT_API_URL", "https://api.telegram.org/bot")
+BOT_API_URL = os.getenv("BOT_API_URL", "http://telegram-bot-api.railway.internal:8081/bot")
 BOT_API_FILE_URL = BOT_API_URL.replace("/bot", "/file/bot")
 ADMIN_ID = 8452001738
 DB = "users.json"
@@ -13,7 +13,21 @@ MAX_SIZE = 2 * 1024 * 1024 * 1024
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
-    await f.download_to_drive(in_path)
+    if f.file_path and f.file_path.startswith("/"):
+        token = bot.token
+        if f"/{token}/" in f.file_path:
+            relative_path = f.file_path.split(f"/{token}/", 1)[1]
+        else:
+            relative_path = f.file_path.lstrip("/")
+        url = f"{BOT_API_FILE_URL}{relative_path}"
+        print("DOWNLOAD_URL:", url)
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            with open(in_path, "wb") as fp:
+                fp.write(response.content)
+    else:
+        await f.download_to_drive(in_path)
     print("DOWNLOADED_SIZE:", os.path.getsize(in_path))
     return in_path
 
@@ -243,7 +257,7 @@ async def post_init(app):
     await app.bot.set_my_commands([BotCommand("start","تشغيل البوت 🔥"), BotCommand("admin","لوحة المدير 🛠")])
 
 if __name__ == "__main__":
-    app = ApplicationBuilder().token(TOKEN).base_url(BOT_API_URL).base_file_url(BOT_API_FILE_URL).build()
+    app = ApplicationBuilder().token(TOKEN).base_url(BOT_API_URL).base_file_url(BOT_API_FILE_URL).local_mode(True).build()
     app.post_init = post_init
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin))
