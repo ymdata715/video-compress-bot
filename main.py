@@ -112,6 +112,13 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not ok:
             await q.message.reply_text(f"⚠️ لسه ما اشتركت في {ch}\nاشترك بعدين اضغط تحققت"); return
         await q.message.reply_text("✅ تم التحقق! ذلحين ارسل فيديو"); return
+    # إصلاح: حذف القناة كان داخل adm_ وما كان يشتغل
+    if d.startswith("delch_"):
+        if q.from_user.id != ADMIN_ID:
+            await q.message.reply_text("❌ انت مش مدير"); return
+        ch = d.replace("delch_","")
+        if ch in data["channels"]: data["channels"].remove(ch); save(data)
+        await q.message.reply_text(f"✅ تم حذف {ch}", reply_markup=admin_kb()); return
     if d.startswith("adm_"):
         if q.from_user.id != ADMIN_ID:
             await q.message.reply_text("❌ انت مش مدير"); return
@@ -124,10 +131,6 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             kb = [[InlineKeyboardButton(f"🗑 حذف {ch}", callback_data=f"delch_{ch}")] for ch in data["channels"]]
             kb.append([InlineKeyboardButton("🔙 رجوع", callback_data="adm_back")])
             await q.message.reply_text("اختر القناة اللي تريد حذفها:", reply_markup=InlineKeyboardMarkup(kb)); return
-        if d.startswith("delch_"):
-            ch = d.replace("delch_","")
-            if ch in data["channels"]: data["channels"].remove(ch); save(data)
-            await q.message.reply_text(f"✅ تم حذف {ch}", reply_markup=admin_kb()); return
         if d == "adm_list_ch":
             txt = "\n".join(data["channels"]) or "ما فيه قنوات"
             await q.message.reply_text(f"📢 القنوات الاجبارية:\n{txt}", reply_markup=admin_kb()); return
@@ -171,18 +174,17 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await send_sub_msg(q.message, ch); return
         size_mb = context.user_data.get("file_size",0)/1024/1024
         await q.message.reply_text(f"⏳ جاري تحميل {size_mb:.1f} ميجا...")
+        in_path = f"in_{q.from_user.id}.mp4"
+        out = f"out_{q.from_user.id}.mp3" if d in AUDIO_PRESETS else f"out_{q.from_user.id}.mp4"
         try:
-            in_path = f"in_{q.from_user.id}.mp4"
             await download_local(context.bot, context.user_data["file_id"], in_path)
             real = os.path.getsize(in_path)/1024/1024
             if d in AUDIO_PRESETS:
                 bitrate = AUDIO_PRESETS[d]
-                out = f"out_{q.from_user.id}.mp3"
                 subprocess.run(["ffmpeg","-y","-i",in_path,"-vn","-ac","1","-ar","22050","-b:a",bitrate,out], check=True)
                 label = f"صوت {bitrate}"
             else:
                 res, crf, abit, preset = VIDEO_PRESETS[d]
-                out = f"out_{q.from_user.id}.mp4"
                 subprocess.run(["ffmpeg","-y","-i",in_path,"-vf",f"scale=-2:{res}","-c:v","libx264","-crf",crf,"-preset",preset,"-c:a","aac","-b:a",abit,"-movflags","+faststart",out], check=True)
                 label = f"{res}p"
             out_size = os.path.getsize(out)/1024/1024
@@ -192,9 +194,13 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.message.reply_audio(audio=open(out,"rb"), caption=f"✅ صوت {label} - من {real:.1f}MB → {out_size:.1f}MB")
             else:
                 await q.message.reply_document(document=open(out,"rb"), caption=f"✅ فيديو {label} - من {real:.1f}MB → {out_size:.1f}MB 🔥")
-            os.remove(in_path); os.remove(out)
         except Exception as e:
             await q.message.reply_text(f"❌ خطأ: {e}")
+        finally:
+            for p in [in_path, out]:
+                if os.path.exists(p):
+                    try: os.remove(p)
+                    except: pass
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = update.message.text.strip()
@@ -209,11 +215,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             s1, s2 = tosec(a), tosec(b)
             await update.message.reply_text("⏳ جاري القص...")
             in_path = f"in_{uid}.mp4"
-            await download_local(context.bot, context.user_data["file_id"], in_path)
             out = f"trim_{uid}.mp4"
+            await download_local(context.bot, context.user_data["file_id"], in_path)
             subprocess.run(["ffmpeg","-y","-ss",str(s1),"-to",str(s2),"-i",in_path,"-c","copy",out], check=True)
             await update.message.reply_document(document=open(out,"rb"), caption="✅ تم القص")
-            os.remove(in_path); os.remove(out)
+            for p in [in_path, out]:
+                if os.path.exists(p):
+                    try: os.remove(p)
+                    except: pass
         except: await update.message.reply_text("❌ اكتب كذا: 0:30-1:30")
         return
     if uid == ADMIN_ID and context.user_data.get("waiting"):
@@ -251,7 +260,7 @@ if __name__ == "__main__":
         .token(TOKEN)
         .base_url(BOT_API_URL)
         .base_file_url(BOT_API_FILE_URL)
-        .local_mode(True)
+        .local_mode(False)
         .build()
     )
     app.post_init = post_init
