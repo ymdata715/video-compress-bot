@@ -2,23 +2,29 @@ import os, subprocess, json
 import httpx
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+
 TOKEN = os.getenv("BOT_TOKEN")
-BOT_API_URL = os.getenv("BOT_API_URL", "http://telegram-bot-api.railway.internal:8081/bot")
+BOT_API_URL = os.getenv("BOT_API_URL", "https://api.telegram.org/bot")
 BOT_API_FILE_URL = BOT_API_URL.replace("/bot", "/file/bot")
 ADMIN_ID = 8452001738
 DB = "users.json"
 MAX_SIZE = 2 * 1024 * 1024 * 1024
+
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
+
     if f.file_path and f.file_path.startswith("/"):
+        # Local Bot API mode
         token = bot.token
         if f"/{token}/" in f.file_path:
             relative_path = f.file_path.split(f"/{token}/", 1)[1]
         else:
             relative_path = f.file_path.lstrip("/")
+
         url = f"{bot.base_file_url}{relative_path}"
         print("DOWNLOAD_URL:", url)
+
         async with httpx.AsyncClient(timeout=300.0) as client:
             response = await client.get(url)
             response.raise_for_status()
@@ -26,17 +32,22 @@ async def download_local(bot, file_id, in_path):
                 fp.write(response.content)
     else:
         await f.download_to_drive(in_path)
+
     print("DOWNLOADED_SIZE:", os.path.getsize(in_path))
     return in_path
+
 def load():
     try:
         d = json.load(open(DB))
         if "promo_link" not in d: d["promo_link"] = ""
         return d
     except: return {"users":{}, "channels":[], "prices":{"month":100, "year":500}, "promo_link":""}
-def save(d):
+
+def save(d): 
     json.dump(d, open(DB,"w"))
+
 data = load()
+
 async def is_subscribed(context, user_id):
     for ch in data["channels"]:
         try:
@@ -46,9 +57,11 @@ async def is_subscribed(context, user_id):
         except:
             return False, ch
     return True, None
+
 async def send_sub_msg(message, ch):
     kb = [[InlineKeyboardButton(f"اشترك في {ch}", url=f"https://t.me/{ch.replace('@','')}")],[InlineKeyboardButton("✅ تحققت - اضغط هنا", callback_data="check_sub")]]
     await message.reply_text(f"⚠️ عذرا، عليك الاشتراك في القناة أولاً\n\n👉 اشترك في {ch} ثم اضغط تحققت", reply_markup=InlineKeyboardMarkup(kb))
+
 def admin_kb():
     promo = data.get("promo_link") or "ما فيه"
     return InlineKeyboardMarkup([
@@ -62,6 +75,7 @@ def admin_kb():
         [InlineKeyboardButton("📢 اذاعة للكل", callback_data="adm_broadcast")],
         [InlineKeyboardButton("👥 عدد المستخدمين", callback_data="adm_users")],
     ])
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     data["users"][uid] = {"name": update.effective_user.first_name}
@@ -74,10 +88,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         kb.append([InlineKeyboardButton("💰 تمويل قناتك", url=data["promo_link"])])
     kb.append([InlineKeyboardButton("⭐ اشتراك مميز", callback_data="premium")])
     await update.message.reply_text("🔥 بوت ضغط الفيديو - يصغّر الحجم ويحافظ على الجودة\n\nمن 1 ميجا إلى 2 جيجا\n\nارسل فيديو واختر الحجم اللي تريده", reply_markup=InlineKeyboardMarkup(kb))
+
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("❌ انت مش مدير"); return
     await update.message.reply_text(f"🛠 لوحة المدير\n\n👥 المستخدمين: {len(data['users'])}\n📢 القنوات: {len(data['channels'])}\n💾 الحد: من 1 ميجا الى 2 جيجا\n\nاضغط على الزر اللي تريده:", reply_markup=admin_kb())
+
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ok, ch = await is_subscribed(context, update.effective_user.id)
     if not ok:
@@ -106,6 +122,7 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data.get("promo_link"):
         kb.append([InlineKeyboardButton("💰 تمويل قناتك", url=data["promo_link"])])
     await msg.reply_text(f"✅ استلمت: {size_mb:.1f} ميجا\n\nاختر كيف تريد تصغيره:", reply_markup=InlineKeyboardMarkup(kb))
+
 async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
     d = q.data
@@ -158,7 +175,14 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if d == "premium":
         kb = [[InlineKeyboardButton(f"شهر - {data['prices']['month']} ⭐", callback_data="buy_month")],[InlineKeyboardButton(f"سنة - {data['prices']['year']} ⭐", callback_data="buy_year")]]
         await q.message.reply_text("⭐ اختر الاشتراك:", reply_markup=InlineKeyboardMarkup(kb)); return
-    VIDEO_PRESETS = {"c_720_high": ("720", "23", "128k", "medium"),"c_480_mid": ("480", "26", "96k", "medium"),"c_360_small":("360", "28", "64k", "veryfast"),"c_240_tiny": ("240", "30", "48k", "veryfast"),"c_144_mini": ("144", "32", "32k", "veryfast"),"c_96_mini": ("96", "35", "24k", "veryfast"),}
+    VIDEO_PRESETS = {
+        "c_720_high": ("720", "23", "128k", "medium"),
+        "c_480_mid":  ("480", "26", "96k", "medium"),
+        "c_360_small":("360", "28", "64k", "veryfast"),
+        "c_240_tiny": ("240", "30", "48k", "veryfast"),
+        "c_144_mini": ("144", "32", "32k", "veryfast"),
+        "c_96_mini":  ("96", "35", "24k", "veryfast"),
+    }
     AUDIO_PRESETS = {"a_128": "128k","a_64": "64k","a_32": "32k"}
     if d in VIDEO_PRESETS or d in AUDIO_PRESETS:
         ok, ch = await is_subscribed(context, q.from_user.id)
@@ -190,6 +214,7 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             os.remove(in_path); os.remove(out)
         except Exception as e:
             await q.message.reply_text(f"❌ خطأ: {e}")
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = update.message.text.strip()
     uid = update.effective_user.id
@@ -235,10 +260,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try: await context.bot.send_message(u, txt); c+=1
                 except: pass
             await update.message.reply_text(f"✅ تمت الاذاعة لـ {c}", reply_markup=admin_kb()); return
+
 async def post_init(app):
     await app.bot.set_my_commands([BotCommand("start","تشغيل البوت 🔥"), BotCommand("admin","لوحة المدير 🛠")])
+
 if __name__ == "__main__":
-    app = (ApplicationBuilder().token(TOKEN).base_url(BOT_API_URL).base_file_url(BOT_API_FILE_URL).local_mode(True).build())
+    app = (
+        ApplicationBuilder()
+        .token(TOKEN)
+        .base_url(BOT_API_URL)
+        .base_file_url(BOT_API_FILE_URL)
+        .local_mode(True)
+        .build()
+    )
     app.post_init = post_init
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("admin", admin))
