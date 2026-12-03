@@ -19,10 +19,11 @@ async def download_local(bot, file_id, in_path):
             relative_path = f.file_path.split(f"/{token}/", 1)[1]
         else:
             relative_path = f.file_path.lstrip("/")
-        url = f"{BOT_API_FILE_URL}{relative_path}"
+        url = f"{BOT_API_FILE_URL}{TOKEN}/{relative_path}"
         print("DOWNLOAD_URL:", url)
         async with httpx.AsyncClient(timeout=300.0) as client:
             response = await client.get(url)
+            print("DOWNLOAD_STATUS:", response.status_code)
             response.raise_for_status()
             with open(in_path, "wb") as fp:
                 fp.write(response.content)
