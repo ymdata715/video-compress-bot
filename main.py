@@ -13,20 +13,21 @@ MAX_SIZE = 2 * 1024 * 1024 * 1024
 async def download_local(bot, file_id, in_path):
     f = await bot.get_file(file_id)
     print("FILE_PATH:", f.file_path)
+    print("BASE_FILE_URL:", bot.base_file_url)
 
-    if f.file_path and f.file_path.startswith("/"):
-        # Local Bot API mode
-        token = bot.token
-        if f"/{token}/" in f.file_path:
-            relative_path = f.file_path.split(f"/{token}/", 1)[1]
-        else:
-            relative_path = f.file_path.lstrip("/")
+    file_path = f.file_path
 
-        url = f"{bot.base_file_url}{relative_path}"
+    if file_path and file_path.startswith("/"):
+        # نأخذ آخر جزئين فقط (مثل videos/file_0.mp4)
+        parts = file_path.strip("/").split("/")
+        relative_path = "/".join(parts[-2:]) if len(parts) >= 2 else parts[-1]
+        
+        url = f"{bot.base_file_url.rstrip('/')}/{relative_path}"
         print("DOWNLOAD_URL:", url)
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with httpx.AsyncClient(timeout=600.0) as client:
             response = await client.get(url)
+            print("STATUS:", response.status_code)
             response.raise_for_status()
             with open(in_path, "wb") as fp:
                 fp.write(response.content)
