@@ -1,206 +1,117 @@
-import os, subprocess, json
-import httpx
+import os, asyncio, subprocess, json, time
+import aiohttp
+from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 TOKEN = os.getenv("BOT_TOKEN")
-BOT_API_URL = os.getenv("BOT_API_URL", "https://api.telegram.org/bot")
-BOT_API_FILE_URL = BOT_API_URL.replace("/bot", "/file/bot")
-ADMIN_ID = 8452001738
+BOT_API_URL = os.getenv("BOT_API_URL", "http://telegram-bot-api.railway.internal:8081/bot")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8452001738"))
+
 DB = "users.json"
-MAX_SIZE = 2 * 1024 * 1024 * 1024
-
-async def download_local(bot, file_id, in_path):
-    f = await bot.get_file(file_id)
-    print("FILE_PATH:", f.file_path)
-    await f.download_to_drive(in_path)
-    print("DOWNLOADED_SIZE:", os.path.getsize(in_path))
-    return in_path
-
 def load():
-    try:
-        d = json.load(open(DB))
-        if "promo_link" not in d: d["promo_link"] = ""
-        return d
-    except: return {"users":{}, "channels":[], "prices":{"month":100, "year":500}, "promo_link":""}
-
-def save(d): 
-    json.dump(d, open(DB,"w"))
-
+    try: return json.load(open(DB))
+    except: return {"users": {}, "channels": [], "prices": {"month": 100, "year": 500}}
+def save(d): json.dump(d, open(DB, "w"))
 data = load()
 
-async def is_subscribed(context, user_id):
-    for ch in data["channels"]:
+# --- دالة التحميل الجديدة من المهندس + تصحيح التوكن المكرر ---
+async def download_file_from_local_api(file, dest_path, timeout=600):
+    dest_path = Path(dest_path)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path = file.file_path
+    if not file_path:
+        raise ValueError("file.file_path is empty")
+    print(f"[DEBUG] file_path={file_path}")
+
+    if file_path.startswith("/"):
+        parts = file_path.split("/")
         try:
-            m = await context.bot.get_chat_member(ch, user_id)
-            if m.status in ["left","kicked"]:
-                return False, ch
-        except:
-            return False, ch
-    return True, None
+            idx = next(i for i, p in enumerate(parts) if ":" in p and len(p) > 20)
+            relative = "/".join(parts[idx+1:])
+        except StopIteration:
+            relative = "/".join(parts[-2:])
+    else:
+        relative = file_path
+        if relative.startswith(TOKEN):
+            relative = relative[len(TOKEN):].lstrip("/")
 
-async def send_sub_msg(message, ch):
-    kb = [[InlineKeyboardButton(f"اشترك في {ch}", url=f"https://t.me/{ch.replace('@','')}")],[InlineKeyboardButton("✅ تحققت - اضغط هنا", callback_data="check_sub")]]
-    await message.reply_text(f"⚠️ عذرا، عليك الاشتراك في القناة أولاً\n\n👉 اشترك في {ch} ثم اضغط تحققت", reply_markup=InlineKeyboardMarkup(kb))
+    base = BOT_API_URL.rstrip("/").removesuffix("/bot")
+    download_url = f"{base}/file/bot{TOKEN}/{relative}"
+    print(f"[DEBUG] Downloading from: {download_url}")
 
-def admin_kb():
-    promo = data.get("promo_link") or "ما فيه"
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ اضافة قناة اجباري", callback_data="adm_add_ch")],
-        [InlineKeyboardButton("🗑 حذف قناة اجباري", callback_data="adm_del_ch")],
-        [InlineKeyboardButton("📢 عرض القنوات", callback_data="adm_list_ch")],
-        [InlineKeyboardButton(f"💰 تمويل قناتك: {promo[:25]}", callback_data="adm_set_promo")],
-        [InlineKeyboardButton("🗑 حذف تمويل", callback_data="adm_del_promo")],
-        [InlineKeyboardButton(f"💰 سعر شهر: {data['prices']['month']}", callback_data="adm_month")],
-        [InlineKeyboardButton(f"💰 سعر سنة: {data['prices']['year']}", callback_data="adm_year")],
-        [InlineKeyboardButton("📢 اذاعة للكل", callback_data="adm_broadcast")],
-        [InlineKeyboardButton("👥 عدد المستخدمين", callback_data="adm_users")],
-    ])
+    timeout_obj = aiohttp.ClientTimeout(total=timeout)
+    async with aiohttp.ClientSession(timeout=timeout_obj) as session:
+        async with session.get(download_url) as resp:
+            if resp.status != 200:
+                text = await resp.text()
+                raise Exception(f"Download failed {resp.status}: {text[:300]}")
+            with open(dest_path, "wb") as f:
+                async for chunk in resp.content.iter_chunked(1024*1024):
+                    f.write(chunk)
+    return dest_path
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = str(update.effective_user.id)
     data["users"][uid] = {"name": update.effective_user.first_name}
     save(data)
-    ok, ch = await is_subscribed(context, update.effective_user.id)
-    if not ok:
-        await send_sub_msg(update.message, ch); return
-    kb = []
-    if data.get("promo_link"):
-        kb.append([InlineKeyboardButton("💰 تمويل قناتك", url=data["promo_link"])])
-    kb.append([InlineKeyboardButton("⭐ اشتراك مميز", callback_data="premium")])
-    await update.message.reply_text("🔥 بوت ضغط الفيديو - يصغّر الحجم ويحافظ على الجودة\n\nمن 1 ميجا إلى 2 جيجا\n\nارسل فيديو واختر الحجم اللي تريده", reply_markup=InlineKeyboardMarkup(kb))
+    for ch in data["channels"]:
+        try:
+            m = await context.bot.get_chat_member(ch, update.effective_user.id)
+            if m.status in ["left", "kicked"]:
+                kb = [[InlineKeyboardButton(f"اشترك في {ch}", url=f"https://t.me/{ch.replace('@','')}")],[InlineKeyboardButton("✅ تحققت، افتح البوت", callback_data="check_sub")]]
+                await update.message.reply_text(f"⚠️ لازم تشترك في {ch} عشان تستخدم البوت", reply_markup=InlineKeyboardMarkup(kb))
+                return
+        except: pass
+    await update.message.reply_text("🔥 أهلاً بك في بوت ضغط الفيديو\n\nارسل فيديو واختر:\n🗜 ضغط - يصغر الحجم\n✂️ قص - تقص جزء\n🔊 استخراج صوت\n\n⭐ للاشتراك اضغط زر اشتراك")
 
 async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("❌ انت مش مدير"); return
-    await update.message.reply_text(f"🛠 لوحة المدير\n\n👥 المستخدمين: {len(data['users'])}\n📢 القنوات: {len(data['channels'])}\n💾 الحد: من 1 ميجا الى 2 جيجا\n\nاضغط على الزر اللي تريده:", reply_markup=admin_kb())
+    txt = f"🛠 لوحة المدير\n\n👥 المستخدمين: {len(data['users'])}\n📢 القنوات: {len(data['channels'])}\n💰 سعر الشهر: {data['prices']['month']} نجمة\n💰 سعر السنة: {data['prices']['year']} نجمة\n\nالأوامر:\n➕ اضافة قناة: ارسل @اسم_القناة\n🗑 حذف قناة: ارسل حذف @اسم_القناة\n💰 تغيير سعر الشهر: ارسل سعر_شهر 100\n💰 تغيير سعر السنة: ارسل سعر_سنة 500\n📢 اذاعة: ارسل اذاعة + رسالتك\n🎁 اشتراك مجاني: ارسل اعطي + الايدي + الايام\nمثال: اعطي 123456 30"
+    await update.message.reply_text(txt)
 
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    ok, ch = await is_subscribed(context, update.effective_user.id)
-    if not ok:
-        await send_sub_msg(update.message, ch); return
     msg = update.message
     vid = msg.video or msg.document
     if not vid: return
-    size_mb = vid.file_size / 1024 / 1024
-    if vid.file_size > MAX_SIZE:
-        await msg.reply_text(f"❌ الفيديو {size_mb:.0f} ميجا، أكبر من 2 جيجا"); return
     context.user_data["file_id"] = vid.file_id
-    context.user_data["file_size"] = vid.file_size
-    kb = [
-        [InlineKeyboardButton("🎬 720p - جودة عالية", callback_data="c_720_high")],
-        [InlineKeyboardButton("🎬 480p - متوازن", callback_data="c_480_mid")],
-        [InlineKeyboardButton("📉 360p - حجم صغير", callback_data="c_360_small")],
-        [InlineKeyboardButton("📉 240p - صغير جداً", callback_data="c_240_tiny")],
-        [InlineKeyboardButton("📉 144p - أصغر شي", callback_data="c_144_mini")],
-        [InlineKeyboardButton("📉 96p - أصغر شي على الإطلاق 🔥", callback_data="c_96_mini")],
-        [InlineKeyboardButton("✂️ قص فيديو", callback_data="trim")],
-        [InlineKeyboardButton("🔊 صوت - جودة عالية 128k", callback_data="a_128")],
-        [InlineKeyboardButton("🔊 صوت - صغير 64k", callback_data="a_64")],
-        [InlineKeyboardButton("🔊 صوت - أصغر شي 32k", callback_data="a_32")],
-        [InlineKeyboardButton("⭐ اشتراك مميز", callback_data="premium")],
-    ]
-    if data.get("promo_link"):
-        kb.append([InlineKeyboardButton("💰 تمويل قناتك", url=data["promo_link"])])
-    await msg.reply_text(f"✅ استلمت: {size_mb:.1f} ميجا\n\nاختر كيف تريد تصغيره:", reply_markup=InlineKeyboardMarkup(kb))
+    kb = [[InlineKeyboardButton("🗜 ضغط 720p", callback_data="compress_720"), InlineKeyboardButton("🗜 ضغط 480p", callback_data="compress_480")],
+          [InlineKeyboardButton("🗜 ضغط 360p", callback_data="compress_360"), InlineKeyboardButton("🗜 ضغط 144p", callback_data="compress_144")],
+          [InlineKeyboardButton("✂️ قص فيديو", callback_data="trim")],
+          [InlineKeyboardButton("🔊 استخراج صوت", callback_data="audio")],
+          [InlineKeyboardButton("⭐ اشتراك مميز", callback_data="premium")]]
+    await msg.reply_text("اختر وش تريد تسوي بالفيديو:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; await q.answer()
-    d = q.data
-    if d == "check_sub":
-        ok, ch = await is_subscribed(context, q.from_user.id)
-        if not ok:
-            await q.message.reply_text(f"⚠️ لسه ما اشتركت في {ch}\nاشترك بعدين اضغط تحققت"); return
-        await q.message.reply_text("✅ تم التحقق! ذلحين ارسل فيديو"); return
-    # إصلاح: حذف القناة كان داخل adm_ وما كان يشتغل
-    if d.startswith("delch_"):
-        if q.from_user.id != ADMIN_ID:
-            await q.message.reply_text("❌ انت مش مدير"); return
-        ch = d.replace("delch_","")
-        if ch in data["channels"]: data["channels"].remove(ch); save(data)
-        await q.message.reply_text(f"✅ تم حذف {ch}", reply_markup=admin_kb()); return
-    if d.startswith("adm_"):
-        if q.from_user.id != ADMIN_ID:
-            await q.message.reply_text("❌ انت مش مدير"); return
-        if d == "adm_add_ch":
-            context.user_data["waiting"] = "add_ch"
-            await q.message.reply_text("➕ ارسل اسم القناة كذا:\n@اسم_القناة"); return
-        if d == "adm_del_ch":
-            if not data["channels"]:
-                await q.message.reply_text("❌ ما فيه قنوات"); return
-            kb = [[InlineKeyboardButton(f"🗑 حذف {ch}", callback_data=f"delch_{ch}")] for ch in data["channels"]]
-            kb.append([InlineKeyboardButton("🔙 رجوع", callback_data="adm_back")])
-            await q.message.reply_text("اختر القناة اللي تريد حذفها:", reply_markup=InlineKeyboardMarkup(kb)); return
-        if d == "adm_list_ch":
-            txt = "\n".join(data["channels"]) or "ما فيه قنوات"
-            await q.message.reply_text(f"📢 القنوات الاجبارية:\n{txt}", reply_markup=admin_kb()); return
-        if d == "adm_set_promo":
-            context.user_data["waiting"] = "promo"
-            await q.message.reply_text("💰 ارسل رابط التمويل الجديد:\nhttps://t.me/قناتك"); return
-        if d == "adm_del_promo":
-            data["promo_link"] = ""; save(data)
-            await q.message.reply_text("✅ تم حذف زر التمويل", reply_markup=admin_kb()); return
-        if d == "adm_month":
-            context.user_data["waiting"] = "month"
-            await q.message.reply_text("💰 ارسل سعر الشهر الجديد، رقم فقط:"); return
-        if d == "adm_year":
-            context.user_data["waiting"] = "year"
-            await q.message.reply_text("💰 ارسل سعر السنة الجديد، رقم فقط:"); return
-        if d == "adm_broadcast":
-            context.user_data["waiting"] = "broadcast"
-            await q.message.reply_text("📢 ارسل رسالة الاذاعة ذلحين:"); return
-        if d == "adm_users":
-            await q.message.reply_text(f"👥 عدد المستخدمين: {len(data['users'])}", reply_markup=admin_kb()); return
-        if d == "adm_back":
-            await q.message.reply_text("🛠 لوحة المدير:", reply_markup=admin_kb()); return
-    if d == "trim":
+    if q.data == "check_sub":
+        await q.message.reply_text("✅ تمام، ارسل /start"); return
+    if q.data == "trim":
         context.user_data["waiting_trim"] = True
         await q.message.reply_text("✂️ ارسل وقت القص كذا:\n0:30-1:30"); return
-    if d == "premium":
+    if q.data == "premium":
         kb = [[InlineKeyboardButton(f"شهر - {data['prices']['month']} ⭐", callback_data="buy_month")],[InlineKeyboardButton(f"سنة - {data['prices']['year']} ⭐", callback_data="buy_year")]]
         await q.message.reply_text("⭐ اختر الاشتراك:", reply_markup=InlineKeyboardMarkup(kb)); return
-    VIDEO_PRESETS = {
-        "c_720_high": ("720", "23", "128k", "medium"),
-        "c_480_mid":  ("480", "26", "96k", "medium"),
-        "c_360_small":("360", "28", "64k", "veryfast"),
-        "c_240_tiny": ("240", "30", "48k", "veryfast"),
-        "c_144_mini": ("144", "32", "32k", "veryfast"),
-        "c_96_mini":  ("96", "35", "24k", "veryfast"),
-    }
-    AUDIO_PRESETS = {"a_128": "128k","a_64": "64k","a_32": "32k"}
-    if d in VIDEO_PRESETS or d in AUDIO_PRESETS:
-        ok, ch = await is_subscribed(context, q.from_user.id)
-        if not ok:
-            await send_sub_msg(q.message, ch); return
-        size_mb = context.user_data.get("file_size",0)/1024/1024
-        await q.message.reply_text(f"⏳ جاري تحميل {size_mb:.1f} ميجا...")
-        in_path = f"in_{q.from_user.id}.mp4"
-        out = f"out_{q.from_user.id}.mp3" if d in AUDIO_PRESETS else f"out_{q.from_user.id}.mp4"
+    if q.data.startswith("compress") or q.data == "audio":
+        await q.message.reply_text("⏳ جاري التحميل... هذا ممكن ياخذ وقت اذا الفيديو كبير، لا ترسل شي ثاني")
         try:
-            await download_local(context.bot, context.user_data["file_id"], in_path)
-            real = os.path.getsize(in_path)/1024/1024
-            if d in AUDIO_PRESETS:
-                bitrate = AUDIO_PRESETS[d]
-                subprocess.run(["ffmpeg","-y","-i",in_path,"-vn","-ac","1","-ar","22050","-b:a",bitrate,out], check=True)
-                label = f"صوت {bitrate}"
+            f = await context.bot.get_file(context.user_data["file_id"])
+            in_path = f"in_{q.from_user.id}.mp4"
+            await download_file_from_local_api(f, in_path)
+            size = os.path.getsize(in_path)/1024/1024
+            await q.message.reply_text(f"✅ تم التحميل: {size:.1f} ميجا، جاري الضغط...")
+            if q.data == "audio":
+                out = f"out_{q.from_user.id}.mp3"
+                subprocess.run(["ffmpeg","-y","-i",in_path,"-vn",out], check=True)
             else:
-                res, crf, abit, preset = VIDEO_PRESETS[d]
-                subprocess.run(["ffmpeg","-y","-i",in_path,"-vf",f"scale=-2:{res}","-c:v","libx264","-crf",crf,"-preset",preset,"-c:a","aac","-b:a",abit,"-movflags","+faststart",out], check=True)
-                label = f"{res}p"
-            out_size = os.path.getsize(out)/1024/1024
-            saved = 100 - (out_size/real*100) if real>0 else 0
-            await q.message.reply_text(f"✅ تم التصغير! من {real:.1f} → {out_size:.1f} ميجا - وفرنا {saved:.0f}%")
-            if d in AUDIO_PRESETS:
-                await q.message.reply_audio(audio=open(out,"rb"), caption=f"✅ صوت {label} - من {real:.1f}MB → {out_size:.1f}MB")
-            else:
-                await q.message.reply_document(document=open(out,"rb"), caption=f"✅ فيديو {label} - من {real:.1f}MB → {out_size:.1f}MB 🔥")
+                out = f"out_{q.from_user.id}.mp4"
+                res = q.data.split("_")[1] if "_" in q.data else "720"
+                subprocess.run(["ffmpeg","-y","-i",in_path,"-vf",f"scale=-2:{res}","-c:v","libx264","-crf","28","-preset","veryfast","-c:a","aac",out], check=True)
+            await q.message.reply_document(document=open(out,"rb"), caption="✅ تم! بوتك 🔥")
+            os.remove(in_path); os.remove(out)
         except Exception as e:
             await q.message.reply_text(f"❌ خطأ: {e}")
-        finally:
-            for p in [in_path, out]:
-                if os.path.exists(p):
-                    try: os.remove(p)
-                    except: pass
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = update.message.text.strip()
@@ -214,53 +125,51 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return p[0]*60+p[1] if len(p)==2 else p[0]
             s1, s2 = tosec(a), tosec(b)
             await update.message.reply_text("⏳ جاري القص...")
+            f = await context.bot.get_file(context.user_data["file_id"])
             in_path = f"in_{uid}.mp4"
+            await download_file_from_local_api(f, in_path)
             out = f"trim_{uid}.mp4"
-            await download_local(context.bot, context.user_data["file_id"], in_path)
             subprocess.run(["ffmpeg","-y","-ss",str(s1),"-to",str(s2),"-i",in_path,"-c","copy",out], check=True)
             await update.message.reply_document(document=open(out,"rb"), caption="✅ تم القص")
-            for p in [in_path, out]:
-                if os.path.exists(p):
-                    try: os.remove(p)
-                    except: pass
-        except: await update.message.reply_text("❌ اكتب كذا: 0:30-1:30")
+            os.remove(in_path); os.remove(out)
+        except Exception as e: await update.message.reply_text(f"❌ خطأ في الوقت، اكتب كذا: 0:30-1:30\n{e}")
         return
-    if uid == ADMIN_ID and context.user_data.get("waiting"):
-        w = context.user_data.pop("waiting")
-        if w == "add_ch":
-            if txt.startswith("@") and txt not in data["channels"]:
-                data["channels"].append(txt); save(data)
-                await update.message.reply_text(f"✅ تمت اضافة {txt} كقناة اجبارية", reply_markup=admin_kb())
-            else: await update.message.reply_text("❌ ارسل كذا: @اسم_القناة")
-            return
-        if w == "promo":
-            data["promo_link"] = txt; save(data)
-            await update.message.reply_text(f"✅ تم حفظ رابط التمويل:\n{txt}", reply_markup=admin_kb()); return
-        if w == "month":
-            try: data["prices"]["month"] = int(txt); save(data); await update.message.reply_text("✅ تم تحديث سعر الشهر", reply_markup=admin_kb())
-            except: await update.message.reply_text("❌ ارسل رقم فقط")
-            return
-        if w == "year":
-            try: data["prices"]["year"] = int(txt); save(data); await update.message.reply_text("✅ تم تحديث سعر السنة", reply_markup=admin_kb())
-            except: await update.message.reply_text("❌ ارسل رقم فقط")
-            return
-        if w == "broadcast":
+    if uid == ADMIN_ID:
+        if txt.startswith("@"):
+            if txt not in data["channels"]: data["channels"].append(txt); save(data)
+            await update.message.reply_text(f"✅ تمت اضافة {txt}"); return
+        if txt.startswith("حذف @"):
+            ch = txt.replace("حذف ","").strip()
+            if ch in data["channels"]: data["channels"].remove(ch); save(data)
+            await update.message.reply_text(f"✅ تم حذف {ch}"); return
+        if txt.startswith("سعر_شهر"):
+            data["prices"]["month"] = int(txt.split()[1]); save(data)
+            await update.message.reply_text("✅ تم تحديث سعر الشهر"); return
+        if txt.startswith("سعر_سنة"):
+            data["prices"]["year"] = int(txt.split()[1]); save(data)
+            await update.message.reply_text("✅ تم تحديث سعر السنة"); return
+        if txt.startswith("اذاعة "):
+            msg = txt.replace("اذاعة ","")
             c=0
             for u in data["users"]:
-                try: await context.bot.send_message(u, txt); c+=1
+                try: await context.bot.send_message(u, msg); c+=1
                 except: pass
-            await update.message.reply_text(f"✅ تمت الاذاعة لـ {c}", reply_markup=admin_kb()); return
+            await update.message.reply_text(f"✅ تمت الاذاعة لـ {c} شخص"); return
 
 async def post_init(app):
-    await app.bot.set_my_commands([BotCommand("start","تشغيل البوت 🔥"), BotCommand("admin","لوحة المدير 🛠")])
+    await app.bot.set_my_commands([BotCommand("start","تشغيل البوت وارسال فيديو 🔥"), BotCommand("admin","لوحة تحكم المدير 🛠")])
 
 if __name__ == "__main__":
     app = (
         ApplicationBuilder()
         .token(TOKEN)
         .base_url(BOT_API_URL)
-        .base_file_url(BOT_API_FILE_URL)
+        .base_file_url(BOT_API_URL.replace("/bot", "/file/bot"))
         .local_mode(False)
+        .read_timeout(60)
+        .write_timeout(60)
+        .connect_timeout(30)
+        .pool_timeout(30)
         .build()
     )
     app.post_init = post_init
@@ -269,5 +178,4 @@ if __name__ == "__main__":
     app.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, handle_video))
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
-    print("Bot Started")
-    app.run_polling()
+    print("Bot Started"); app.run_polling()
