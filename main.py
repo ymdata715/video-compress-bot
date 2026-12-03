@@ -1,5 +1,5 @@
 import os, asyncio, subprocess, json, time
-import aiohttp
+import httpx
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -15,7 +15,6 @@ def load():
 def save(d): json.dump(d, open(DB, "w"))
 data = load()
 
-# --- دالة التحميل الجديدة من المهندس + تصحيح التوكن المكرر ---
 async def download_file_from_local_api(file, dest_path, timeout=600):
     dest_path = Path(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -23,7 +22,6 @@ async def download_file_from_local_api(file, dest_path, timeout=600):
     if not file_path:
         raise ValueError("file.file_path is empty")
     print(f"[DEBUG] file_path={file_path}")
-
     if file_path.startswith("/"):
         parts = file_path.split("/")
         try:
@@ -35,19 +33,16 @@ async def download_file_from_local_api(file, dest_path, timeout=600):
         relative = file_path
         if relative.startswith(TOKEN):
             relative = relative[len(TOKEN):].lstrip("/")
-
     base = BOT_API_URL.rstrip("/").removesuffix("/bot")
     download_url = f"{base}/file/bot{TOKEN}/{relative}"
     print(f"[DEBUG] Downloading from: {download_url}")
-
-    timeout_obj = aiohttp.ClientTimeout(total=timeout)
-    async with aiohttp.ClientSession(timeout=timeout_obj) as session:
-        async with session.get(download_url) as resp:
-            if resp.status != 200:
-                text = await resp.text()
-                raise Exception(f"Download failed {resp.status}: {text[:300]}")
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        async with client.stream("GET", download_url) as resp:
+            if resp.status_code != 200:
+                text = await resp.aread()
+                raise Exception(f"Download failed {resp.status_code}: {text[:300]}")
             with open(dest_path, "wb") as f:
-                async for chunk in resp.content.iter_chunked(1024*1024):
+                async for chunk in resp.aiter_bytes(1024*1024):
                     f.write(chunk)
     return dest_path
 
